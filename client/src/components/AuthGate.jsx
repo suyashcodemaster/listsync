@@ -113,8 +113,16 @@ export default function AuthGate({ googleClientId, devAuthEnabled, intendedPath,
         <div className="flex flex-col items-center text-center">
           <img src="/icon.svg" alt="ListSync" className="h-14 w-14 rounded-2xl shadow-sm" />
           <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-900">ListSync</h1>
-          <p className="mt-1.5 text-sm text-slate-600">Real-time group sign-up lists with automatic waitlists.</p>
+          <p className="mt-1.5 text-sm text-slate-600">
+            Create shared sign-up lists and automatic waitlists for sports games, events, and group plans.
+          </p>
         </div>
+
+        <ul className="mt-5 space-y-1.5 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+          <li>• Real-time capacity tracking with automatic FIFO waitlist promotion and optional +1 guests.</li>
+          <li>• Organizer controls for email-domain restrictions, approvals, and locking lists.</li>
+          <li>• One-tap share links plus WhatsApp, CSV, and PDF exports (emails stay hidden from other members).</li>
+        </ul>
 
         {isSharedList && (
           <div className="mt-5 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-center text-sm font-medium text-indigo-800">
@@ -193,6 +201,12 @@ export default function AuthGate({ googleClientId, devAuthEnabled, intendedPath,
             </p>
           </div>
         )}
+
+        <footer className="mt-6 flex items-center justify-center gap-4 border-t border-slate-100 pt-4 text-xs text-slate-500">
+          <a href="/privacy.html" className="hover:text-indigo-600 hover:underline">Privacy Policy</a>
+          <span aria-hidden="true">·</span>
+          <a href="/terms.html" className="hover:text-indigo-600 hover:underline">Terms of Service</a>
+        </footer>
       </div>
     </div>
   );
