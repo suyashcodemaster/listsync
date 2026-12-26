@@ -1,136 +1,54 @@
 const CACHE_NAME = 'listsync-shell-v1';
-const SHELL_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/icon.svg',
-  '/icon-192.png',
-  '/icon-512.png',
-];
+const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 
-function isBypassPath(pathname) {
-  return (
-    pathname.startsWith('/api/auth/') ||
-    /^\/api\/.+\/events$/.test(pathname)
-  );
-}
-
-function isDevModulePath(pathname) {
-  return (
-    pathname.startsWith('/@') ||
-    pathname.startsWith('/src/') ||
-    pathname.startsWith('/node_modules/')
-  );
-}
+const isDevPath = (p) => p.startsWith('/@') || p.startsWith('/src/') || p.startsWith('/node_modules/');
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) =>
-        Promise.allSettled(
-          SHELL_ASSETS.map((asset) => cache.add(asset))
-        )
-      )
+    caches.open(CACHE_NAME)
+      .then((cache) => Promise.allSettled(SHELL_ASSETS.map((url) => cache.add(url))))
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key.startsWith('listsync-') && key !== CACHE_NAME)
-            .map((key) => caches.delete(key))
-        )
-      )
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('listsync-') && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-
-  if (request.method !== 'GET') {
-    return;
-  }
-
-  const accept = request.headers.get('accept') || '';
-  if (accept.includes('text/event-stream')) {
-    return;
-  }
+  if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) {
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || isDevPath(url.pathname)) {
     return;
   }
 
-  // Never intercept or cache auth endpoints or SSE streams.
-  if (isBypassPath(url.pathname)) {
-    return;
-  }
+  const isNav = request.mode === 'navigate';
+  const cacheKey = isNav ? '/index.html' : request;
 
-  // Strictly network-first for other /api/* GET requests with zero caching.
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(fetch(request));
-    return;
-  }
-
-  // Avoid interfering with Vite dev server modules.
-  if (isDevModulePath(url.pathname)) {
-    return;
-  }
-
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.put('/index.html', copy))
-              .catch(() => {});
-          }
-          return response;
-        })
-        .catch(async () => {
-          const cached =
-            (await caches.match('/index.html')) || (await caches.match('/'));
-          return (
-            cached ||
-            new Response('Offline. Please reconnect to load ListSync.', {
-              status: 503,
-              headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-            })
-          );
-        })
-    );
-    return;
-  }
-
-  // Network-first with cache fallback for same-origin static assets.
+  // Network-first for shell navigation and static assets, falling back to cache offline.
   event.respondWith(
     fetch(request)
-      .then((response) => {
-        if (response.ok && response.type === 'basic') {
-          const copy = response.clone();
-          caches
-            .open(CACHE_NAME)
-            .then((cache) => cache.put(request, copy))
-            .catch(() => {});
+      .then((res) => {
+        if (res.ok && res.type === 'basic') {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(cacheKey, copy)).catch(() => {});
         }
-        return response;
+        return res;
       })
       .catch(async () => {
-        const cached = await caches.match(request);
-        if (cached) {
-          return cached;
-        }
-        return new Response('', { status: 504, statusText: 'Offline' });
+        const cached = isNav
+          ? (await caches.match('/index.html')) || (await caches.match('/'))
+          : await caches.match(request);
+        if (cached) return cached;
+        return isNav
+          ? new Response('Offline. Please reconnect to load ListSync.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+          : new Response('', { status: 504, statusText: 'Offline' });
       })
   );
 });

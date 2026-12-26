@@ -1,19 +1,14 @@
 import { useRef, useState } from 'react';
 
-function createIdempotencyKey() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
-}
+const makeKey = () =>
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
 
-function makePayloadSignature(displayName, guestName, note) {
-  return JSON.stringify({
-    displayName: displayName.trim(),
-    guestName: guestName.trim() || null,
-    note: note.trim() || null,
-  });
-}
+const makeSignature = (displayName, guestName, note) =>
+  JSON.stringify([displayName.trim(), guestName.trim() || null, note.trim() || null]);
+
+const inputCls = 'mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20';
 
 export default function EntryForm({
   mode = 'join',
@@ -25,67 +20,52 @@ export default function EntryForm({
   onSubmit,
   onCancel,
 }) {
-  const startDisplayName =
-    mode === 'edit' ? (initialValues?.displayName ?? defaultDisplayName ?? '') : (defaultDisplayName ?? '');
-  const startGuestName = mode === 'edit' ? (initialValues?.guestName ?? '') : '';
+  const startName = mode === 'edit' ? (initialValues?.displayName ?? defaultDisplayName ?? '') : (defaultDisplayName ?? '');
+  const startGuest = mode === 'edit' ? (initialValues?.guestName ?? '') : '';
   const startNote = mode === 'edit' ? (initialValues?.note ?? '') : '';
 
-  const [displayName, setDisplayName] = useState(startDisplayName);
-  const [guestName, setGuestName] = useState(startGuestName);
+  const [displayName, setDisplayName] = useState(startName);
+  const [guestName, setGuestName] = useState(startGuest);
   const [note, setNote] = useState(startNote);
   const [localError, setLocalError] = useState('');
 
-  const idempotencyKeyRef = useRef(null);
-  const signatureRef = useRef(null);
-
-  if (idempotencyKeyRef.current === null) {
-    idempotencyKeyRef.current = createIdempotencyKey();
-    signatureRef.current = makePayloadSignature(startDisplayName, startGuestName, startNote);
+  // Keep one idempotency key per distinct set of field values so retries are safe.
+  const keyRef = useRef(null);
+  const sigRef = useRef(null);
+  if (keyRef.current === null) {
+    keyRef.current = makeKey();
+    sigRef.current = makeSignature(startName, startGuest, startNote);
   }
 
-  function rotateKeyIfChanged(nextDisplay, nextGuest, nextNote) {
-    const nextSignature = makePayloadSignature(nextDisplay, nextGuest, nextNote);
-    if (nextSignature !== signatureRef.current) {
-      signatureRef.current = nextSignature;
-      idempotencyKeyRef.current = createIdempotencyKey();
+  const updateField = (nextName, nextGuest, nextNote) => {
+    const nextSig = makeSignature(nextName, nextGuest, nextNote);
+    if (nextSig !== sigRef.current) {
+      sigRef.current = nextSig;
+      keyRef.current = makeKey();
     }
-  }
+    setDisplayName(nextName);
+    setGuestName(nextGuest);
+    setNote(nextNote);
+  };
 
-  const hasExistingGuest = Boolean(initialValues?.guestName && initialValues.guestName.trim() !== '');
-  const showGuestField = Boolean(allowPlusOne) || hasExistingGuest;
+  const hasExistingGuest = Boolean(initialValues?.guestName?.trim());
+  const showGuest = Boolean(allowPlusOne) || hasExistingGuest;
   const visibleError = localError || error;
 
-  async function handleSubmit(event) {
-    event.preventDefault();
+  const handleSubmit = async (e) => {
+    e.preventDefault();
     if (submitting) return;
+    const d = displayName.trim();
+    const g = guestName.trim();
+    const n = note.trim();
 
-    const trimmedName = displayName.trim();
-    const trimmedGuest = guestName.trim();
-    const trimmedNote = note.trim();
-
-    if (trimmedName.length < 1 || trimmedName.length > 50) {
-      setLocalError('Display name must be between 1 and 50 characters.');
-      return;
-    }
-    if (trimmedGuest.length > 50) {
-      setLocalError('Guest name must be at most 50 characters.');
-      return;
-    }
-    if (trimmedNote.length > 30) {
-      setLocalError('Note must be at most 30 characters.');
-      return;
-    }
+    if (d.length < 1 || d.length > 50) return setLocalError('Display name must be between 1 and 50 characters.');
+    if (g.length > 50) return setLocalError('Guest name must be at most 50 characters.');
+    if (n.length > 30) return setLocalError('Note must be at most 30 characters.');
 
     setLocalError('');
-    await onSubmit(
-      {
-        displayName: trimmedName,
-        guestName: trimmedGuest || null,
-        note: trimmedNote || null,
-      },
-      idempotencyKeyRef.current
-    );
-  }
+    await onSubmit({ displayName: d, guestName: g || null, note: n || null }, keyRef.current);
+  };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -93,47 +73,20 @@ export default function EntryForm({
         <label htmlFor={`entry-name-${mode}`} className="block text-sm font-medium text-slate-700">
           Your name <span className="text-rose-600">*</span>
         </label>
-        <input
-          id={`entry-name-${mode}`}
-          type="text"
-          required
-          maxLength={50}
-          value={displayName}
-          onChange={(e) => {
-            const next = e.target.value;
-            setDisplayName(next);
-            rotateKeyIfChanged(next, guestName, note);
-          }}
-          placeholder="How your name appears on the list"
-          className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-        />
+        <input id={`entry-name-${mode}`} type="text" required maxLength={50} value={displayName} onChange={(e) => updateField(e.target.value, guestName, note)} placeholder="How your name appears on the list" className={inputCls} />
       </div>
 
-      {showGuestField ? (
+      {showGuest && (
         <div>
           <label htmlFor={`entry-guest-${mode}`} className="block text-sm font-medium text-slate-700">
             +1 Guest <span className="font-normal text-slate-400">(optional)</span>
           </label>
-          <input
-            id={`entry-guest-${mode}`}
-            type="text"
-            maxLength={50}
-            value={guestName}
-            onChange={(e) => {
-              const next = e.target.value;
-              setGuestName(next);
-              rotateKeyIfChanged(displayName, next, note);
-            }}
-            placeholder="Guest's name (counts as 2 spots)"
-            className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-          />
-          {!allowPlusOne && hasExistingGuest ? (
-            <p className="mt-1 text-xs text-slate-500">
-              New +1 guests are disabled on this list. You can keep or clear your current guest.
-            </p>
-          ) : null}
+          <input id={`entry-guest-${mode}`} type="text" maxLength={50} value={guestName} onChange={(e) => updateField(displayName, e.target.value, note)} placeholder="Guest's name (counts as 2 spots)" className={inputCls} />
+          {!allowPlusOne && hasExistingGuest && (
+            <p className="mt-1 text-xs text-slate-500">New +1 guests are disabled on this list. You can keep or clear your current guest.</p>
+          )}
         </div>
-      ) : null}
+      )}
 
       <div>
         <div className="flex items-center justify-between gap-2">
@@ -142,53 +95,21 @@ export default function EntryForm({
           </label>
           <span className="text-xs tabular-nums text-slate-400">{note.length}/30</span>
         </div>
-        <input
-          id={`entry-note-${mode}`}
-          type="text"
-          maxLength={30}
-          value={note}
-          onChange={(e) => {
-            const next = e.target.value;
-            setNote(next);
-            rotateKeyIfChanged(displayName, guestName, next);
-          }}
-          placeholder="e.g. Bringing ball, arriving late"
-          className="mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-        />
+        <input id={`entry-note-${mode}`} type="text" maxLength={30} value={note} onChange={(e) => updateField(displayName, guestName, e.target.value)} placeholder="e.g. Bringing ball, arriving late" className={inputCls} />
       </div>
 
-      {visibleError ? (
-        <div
-          role="alert"
-          className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-700"
-        >
-          {visibleError}
-        </div>
-      ) : null}
+      {visibleError && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-700">{visibleError}</div>
+      )}
 
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        {onCancel ? (
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={submitting}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-          >
+        {onCancel && (
+          <button type="button" onClick={onCancel} disabled={submitting} className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60">
             Cancel
           </button>
-        ) : null}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {mode === 'edit'
-            ? submitting
-              ? 'Saving…'
-              : 'Save Changes'
-            : submitting
-              ? 'Joining…'
-              : 'Join List'}
+        )}
+        <button type="submit" disabled={submitting} className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-indigo-600 px-5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60">
+          {mode === 'edit' ? (submitting ? 'Saving…' : 'Save Changes') : (submitting ? 'Joining…' : 'Join List')}
         </button>
       </div>
     </form>

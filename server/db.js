@@ -1,21 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import Database from 'better-sqlite3';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createClient } from '@libsql/client';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const dataDir = path.resolve(__dirname, '../data');
-
-fs.mkdirSync(dataDir, { recursive: true });
-
-const dbPath = path.join(dataDir, 'listsync.db');
-export const db = new Database(dbPath);
-
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-db.pragma('busy_timeout = 5000');
-
-db.exec(`
+const MAX_TX_RETRIES = 6;
+const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     google_sub TEXT UNIQUE NOT NULL,
@@ -24,7 +14,6 @@ db.exec(`
     avatar_url TEXT,
     created_at INTEGER NOT NULL
   );
-
   CREATE TABLE IF NOT EXISTS lists (
     id TEXT PRIMARY KEY,
     slug TEXT UNIQUE NOT NULL,
@@ -39,7 +28,6 @@ db.exec(`
     version INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
   );
-
   CREATE TABLE IF NOT EXISTS entries (
     id TEXT PRIMARY KEY,
     list_id TEXT NOT NULL REFERENCES lists(id),
@@ -55,12 +43,99 @@ db.exec(`
     updated_at INTEGER NOT NULL,
     UNIQUE(list_id, user_id)
   );
+  CREATE INDEX IF NOT EXISTS idx_entries_list_status_queue ON entries(list_id, status, queue_time);
+  CREATE INDEX IF NOT EXISTS idx_entries_user_id ON entries(user_id);
+`;
 
-  CREATE INDEX IF NOT EXISTS idx_entries_list_status_queue
-    ON entries(list_id, status, queue_time);
+let client = null;
+let initPromise = null;
 
-  CREATE INDEX IF NOT EXISTS idx_entries_user_id
-    ON entries(user_id);
-`);
+function resolveDbConfig() {
+  const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
+  if (tursoUrl) {
+    return {
+      url: tursoUrl,
+      authToken: process.env.TURSO_AUTH_TOKEN?.trim() || undefined,
+      isLocalFile: tursoUrl.startsWith('file:'),
+    };
+  }
+  if (process.env.VERCEL) {
+    const err = new Error('Database is not configured (missing TURSO_DATABASE_URL)');
+    err.status = 500;
+    err.expose = true;
+    throw err;
+  }
+  const dataDir = path.resolve(__dirname, '../data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  return { url: pathToFileURL(path.join(dataDir, 'listsync.db')).href, isLocalFile: true };
+}
 
-export default db;
+function isBusyError(err) {
+  const text = `${err?.code ?? ''} ${err?.message ?? ''}`;
+  return /SQLITE_BUSY|SQLITE_LOCKED|database (?:is|table is) locked|conflict/i.test(text);
+}
+
+const normalizeArgs = (args = []) => args.map((v) => (v === undefined ? null : v));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function initDb() {
+  let db = null;
+  try {
+    const { url, authToken, isLocalFile } = resolveDbConfig();
+    db = createClient(authToken ? { url, authToken } : { url });
+    client = db;
+    await db.execute('PRAGMA foreign_keys = ON');
+    await db.execute('PRAGMA busy_timeout = 5000');
+    if (isLocalFile) await db.execute('PRAGMA journal_mode = WAL');
+    await db.executeMultiple(SCHEMA_SQL);
+    return db;
+  } catch (err) {
+    client = null;
+    db?.close();
+    throw err;
+  }
+}
+
+export function ensureDb() {
+  if (!initPromise) {
+    const promise = initDb().catch((err) => {
+      if (initPromise === promise) initPromise = null;
+      throw err;
+    });
+    initPromise = promise;
+  }
+  return initPromise;
+}
+
+export async function query(sql, args = [], executor = null) {
+  const target = executor ?? (await ensureDb());
+  return target.execute({ sql, args: normalizeArgs(args) });
+}
+
+export async function withTx(fn) {
+  for (let attempt = 0; attempt <= MAX_TX_RETRIES; attempt++) {
+    const db = await ensureDb();
+    let tx;
+    try {
+      tx = await db.transaction('write');
+      const result = await fn(tx);
+      await tx.commit();
+      return result;
+    } catch (err) {
+      if (tx && !tx.closed) await tx.rollback().catch(() => {});
+      if (isBusyError(err) && attempt < MAX_TX_RETRIES) {
+        await sleep(10 + Math.random() * 50);
+        continue;
+      }
+      throw err;
+    } finally {
+      tx?.close?.();
+    }
+  }
+}
+
+export function closeDb() {
+  client?.close();
+  client = null;
+  initPromise = null;
+}
