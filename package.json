@@ -3,10 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,client \"node server/app.js\" \"vite client\"",
     "build": "vite build client",
-    "start": "node server/app.js"
+    "start": "node server/app.js",
+    "check": "node --check api/index.js && node --check server/app.js && node --check server/auth.js && node --check server/db.js && node --check server/exportService.js && node --check server/listService.js && node --check client/public/sw.js && node --check client/src/api.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
