@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import { query } from './db.js';
 import {
   validateAuthConfig, attachUser, isDevAuthEnabled, getGoogleClientId, requireAuth,
   verifyGoogleCredential, devLogin, setSessionCookie, clearSessionCookie,
@@ -109,6 +110,21 @@ app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
 
 const api = express.Router();
+api.get('/health', async (_req, res) => {
+  try {
+    validateAuthConfig();
+  } catch (err) {
+    return res.status(503).json({ ok: false, stage: 'config', code: typeof err?.code === 'string' ? err.code : 'INVALID_CONFIG' });
+  }
+  try {
+    await query('SELECT 1');
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error('[health error]', { name: err?.name, code: err?.code, message: err?.message });
+    const safeCode = typeof err?.code === 'string' && /^[A-Z0-9_]{1,48}$/.test(err.code) ? err.code : 'DB_ERROR';
+    return res.status(503).json({ ok: false, stage: 'db', code: safeCode });
+  }
+});
 // Validate env lazily on /api so Vercel surfaces a clear JSON 500 instead of crashing at boot.
 api.use((_req, _res, next) => {
   try { validateAuthConfig(); return next(); } catch (err) { return next(err); }
@@ -207,7 +223,7 @@ if (!process.env.VERCEL && fs.existsSync(distDir)) {
   });
 }
 
-app.use((err, _req, res, next) => {
+app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({ error: 'Invalid JSON request body' });
@@ -215,7 +231,7 @@ app.use((err, _req, res, next) => {
   const raw = err?.status ?? err?.statusCode;
   const status = Number.isInteger(raw) && raw >= 400 && raw < 600 ? raw : 500;
   if (status >= 500) {
-    console.error('[server error]', err);
+    console.error('[server error]', { method: req.method, path: req.path, name: err?.name, code: err?.code, message: err?.message });
     const show = (status === 503 || err?.expose === true) && typeof err?.message === 'string' && err.message;
     return res.status(status).json({ error: show ? err.message : 'Internal server error' });
   }

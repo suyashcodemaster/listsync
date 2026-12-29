@@ -131,7 +131,9 @@ export async function verifyGoogleCredential(credential) {
   const avatarUrl = payload.picture || null;
 
   return withTx(async (tx) => {
-    const [bySub, byEmail] = await Promise.all([findBy('google_sub', payload.sub, tx), findBy('email', email, tx)]);
+    // Run sequentially: overlapping queries inside one libSQL/Hrana transaction race on the stream baton.
+    const bySub = await findBy('google_sub', payload.sub, tx);
+    const byEmail = await findBy('email', email, tx);
     if (bySub) {
       if (byEmail && byEmail.id !== bySub.id) throw authError(409, 'Email is already associated with another account');
       return saveUser(tx, bySub.id, email, name, avatarUrl);
